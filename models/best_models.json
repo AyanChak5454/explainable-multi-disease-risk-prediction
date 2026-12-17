@@ -1,0 +1,8 @@
+{
+  "diabetes": "Logistic Regression",
+  "heart": "Logistic Regression",
+  "kidney": "Random Forest",
+  "liver": "Random Forest",
+  "stroke": "XGBoost",
+  "breast_cancer": "Logistic Regression"
+}
