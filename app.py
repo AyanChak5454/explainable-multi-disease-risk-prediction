@@ -1,15 +1,7 @@
 import base64
-import hashlib
-import hmac
 import html
 import json
 import math
-import re
-import secrets
-import sqlite3
-import time
-from contextlib import closing
-from pathlib import Path
 
 import joblib
 import matplotlib
@@ -129,10 +121,6 @@ st.markdown("""
 [data-testid="stSelectboxVirtualDropdown"] [role="option"][data-focused="true"],
 [data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"] {
     background: var(--select) !important; }
-.stApp [role="tab"] > [data-rac] { background: var(--accent-text) !important; }
-.stApp [role="tablist"], .stApp [role="tablist"]::before, .stApp [role="tablist"]::after {
-    border-color: var(--line) !important; }
-.stApp [role="tablist"]::before, .stApp [role="tablist"]::after { background-color: var(--line) !important; }
 .stApp [data-testid="stText"], .stApp [data-testid="stText"] * { color: var(--text) !important; }
 .stApp [data-testid="stCaptionContainer"] { opacity: 1 !important; }
 .stApp [data-testid="stTooltipIcon"] svg { color: var(--muted) !important; stroke: var(--muted) !important; }
@@ -155,11 +143,6 @@ st.markdown("""
 .stApp .stButton > button *, .stApp [data-testid="stFormSubmitButton"] > button * { color: var(--on-accent) !important; }
 .stApp button:focus-visible { outline: 3px solid #7CC4CC !important; outline-offset: 2px; }
 
-/* tabs */
-.stApp [data-baseweb="tab"] p, .stApp [role="tab"] p { color: var(--muted) !important; font-weight: 600; }
-.stApp [role="tab"][aria-selected="true"] p { color: var(--accent-text) !important; }
-.stApp [data-baseweb="tab-highlight"] { background: var(--accent-text) !important; }
-.stApp [data-baseweb="tab-border"] { background: var(--line) !important; }
 
 /* cards */
 .stApp [data-testid="stForm"] { background: var(--card) !important; border: 1px solid var(--line) !important;
@@ -179,18 +162,13 @@ st.markdown("""
 .band-moderate { background: var(--moderate-bg); color: var(--moderate); }
 .band-high { background: var(--high-bg); color: var(--high); }
 
-/* login page */
-.brand { display: flex; align-items: center; gap: 14px; margin: 0 0 18px; }
-.brand img { width: 52px; height: 52px; }
-.stApp .brand .name { color: var(--heading); font-size: 1.35rem; font-weight: 700; line-height: 1.2; }
-.stApp .brand .sub { color: var(--muted); font-size: .92rem; }
-.welcome { background: var(--hero); border-radius: 18px; padding: 32px; }
-.welcome img { display: block; width: 100%; max-width: 400px; margin: 0 auto 18px; }
-.stApp .welcome h1 { color: var(--on-accent) !important; font-size: 1.9rem; line-height: 1.25; padding: 0; margin: 0 0 8px; }
-.stApp [data-testid="stMarkdownContainer"] .welcome p { color: var(--hero-sub) !important; margin: 0 0 18px; }
-.chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.chips span { border: 1px solid rgba(255, 255, 255, .35); color: var(--on-accent); border-radius: 999px;
-    padding: 5px 13px; font-size: .9rem; }
+/* logo and picture */
+.brand { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; }
+.brand img { width: 46px; height: 46px; }
+.stApp .brand .name { color: var(--heading); font-size: 1.25rem; font-weight: 700; line-height: 1.2; }
+.hero { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.hero img { width: 190px; flex: none; }
+@media (max-width: 640px) { .hero img { display: none; } }
 
 /* risk factor chart */
 .factors { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px 24px; }
@@ -225,81 +203,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-# ---------------------------------------------------------------- user accounts
-DB_PATH = Path(__file__).resolve().parent / "users.db"
-EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
-HASH_ROUNDS = 600_000
-MIN_PASSWORD = 8
-MAX_PASSWORD = 128
-MAX_FAILED = 5
-LOCK_SECONDS = 300
-
-
-def connect():
-    con = sqlite3.connect(DB_PATH, timeout=10)
-    con.execute("""CREATE TABLE IF NOT EXISTS users (
-        email TEXT PRIMARY KEY,
-        salt BLOB NOT NULL,
-        password_hash BLOB NOT NULL,
-        failed INTEGER NOT NULL DEFAULT 0,
-        locked_until REAL NOT NULL DEFAULT 0)""")
-    return con
-
-
-def hash_password(password, salt):
-    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, HASH_ROUNDS)
-
-
-def register_user(email, password, confirm):
-    """Create an account. Returns an error message, or None on success."""
-    email = email.strip().lower()
-    if not EMAIL_RE.fullmatch(email):
-        return "Enter a valid email address."
-    if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
-        return f"Use a password of {MIN_PASSWORD} to {MAX_PASSWORD} characters."
-    if password != confirm:
-        return "The two passwords do not match."
-    salt = secrets.token_bytes(16)
-    try:
-        with closing(connect()) as con, con:
-            con.execute("INSERT INTO users (email, salt, password_hash) VALUES (?, ?, ?)",
-                        (email, salt, hash_password(password, salt)))
-    except sqlite3.IntegrityError:
-        return "An account with this email already exists. Log in instead."
-    return None
-
-
-def login_user(email, password):
-    """Check a login. Returns an error message, or None on success."""
-    email = email.strip().lower()
-    wrong = "Incorrect email or password."
-    if len(password) > MAX_PASSWORD:
-        return wrong
-    with closing(connect()) as con, con:
-        row = con.execute("SELECT salt, password_hash, failed, locked_until FROM users WHERE email = ?",
-                          (email,)).fetchone()
-        if row is None:
-            return wrong
-        salt, saved, failed, locked_until = row
-        if time.time() < locked_until:
-            return "Too many failed attempts. Try again in a few minutes."
-        if hmac.compare_digest(hash_password(password, salt), saved):
-            con.execute("UPDATE users SET failed = 0, locked_until = 0 WHERE email = ?", (email,))
-            return None
-        if failed + 1 >= MAX_FAILED:
-            con.execute("UPDATE users SET failed = 0, locked_until = ? WHERE email = ?",
-                        (time.time() + LOCK_SECONDS, email))
-        else:
-            con.execute("UPDATE users SET failed = failed + 1 WHERE email = ?", (email,))
-        return wrong
-
-
-def logout():
-    dark = st.session_state["dark_mode"]
-    st.session_state.clear()
-    st.session_state["dark_mode"] = dark  # stay in the same light/dark mode
-
-
+# ---------------------------------------------------------------- logo and picture
 def svg_image(svg, alt):
     data = base64.b64encode(svg.encode("utf-8")).decode("ascii")
     return f'<img alt="{alt}" src="data:image/svg+xml;base64,{data}">'
@@ -327,55 +231,6 @@ ILLUSTRATION = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 250">
 <circle cx="308" cy="42" r="6" fill="#FFFFFF"/><circle cx="364" cy="42" r="6" fill="#FFFFFF"/>
 <circle cx="66" cy="172" r="40" fill="#087E8B"/><path d="M58 148h16v16h16v16H74v16H58v-16H42v-16h16z" fill="#FFFFFF"/>
 </svg>"""
-
-
-def auth_page():
-    st.markdown(f'<div class="brand">{svg_image(LOGO, "Medical shield logo")}<div>'
-                '<div class="name">Multi-Disease Risk Prediction</div>'
-                '<div class="sub">Health risk screening</div></div></div>', unsafe_allow_html=True)
-    left, right = st.columns([1.15, 1], gap="large")
-    with left:
-        names = "".join(f"<span>{html.escape(cfg['title'])}</span>" for cfg in DISEASES.values())
-        picture = svg_image(ILLUSTRATION, "Health report, stethoscope and medical cross")
-        st.markdown(f'<div class="welcome">{picture}<h1>Know your health risks early</h1>'
-                    '<p>Enter a few health details to see your risk level and the factors behind it.</p>'
-                    f'<div class="chips">{names}</div></div>', unsafe_allow_html=True)
-        st.caption("Academic project. Predictions are experimental and are not a medical diagnosis.")
-    with right:
-        tab_login, tab_register = st.tabs(["Login", "Register"])
-        with tab_login:
-            with st.form("login"):
-                email = st.text_input("Email", key="login_email", autocomplete="email")
-                password = st.text_input("Password", type="password", key="login_password",
-                                         autocomplete="current-password")
-                if st.form_submit_button("Log in", type="primary"):
-                    error = login_user(email, password)
-                    if error:
-                        st.error(error)
-                    else:
-                        st.session_state["user"] = email.strip().lower()
-                        st.rerun()
-        with tab_register:
-            with st.form("register"):
-                email = st.text_input("Email", key="reg_email", autocomplete="email")
-                password = st.text_input(f"Password (at least {MIN_PASSWORD} characters)",
-                                         type="password", key="reg_password",
-                                         autocomplete="new-password")
-                confirm = st.text_input("Confirm password", type="password", key="reg_confirm",
-                                        autocomplete="new-password")
-                if st.form_submit_button("Create account", type="primary"):
-                    error = register_user(email, password, confirm)
-                    if error:
-                        st.error(error)
-                    else:
-                        st.session_state["user"] = email.strip().lower()
-                        st.rerun()
-
-
-# Nothing below this point runs until the user has logged in.
-if "user" not in st.session_state:
-    auth_page()
-    st.stop()
 
 
 # ---------------------------------------------------------------- loading
@@ -476,17 +331,14 @@ def factor_chart(rows):
 
 
 # ---------------------------------------------------------------- sidebar
-st.sidebar.title("🩺 Disease Risk Predictor")
+st.sidebar.markdown(f'<div class="brand">{svg_image(LOGO, "Medical shield logo")}'
+                    '<div class="name">Disease Risk Predictor</div></div>', unsafe_allow_html=True)
 disease = st.sidebar.selectbox("Choose a disease", list(DISEASES),
                                format_func=lambda d: DISEASES[d]["title"])
 # The model with the best cross-validated ROC-AUC for this disease is used automatically.
 model_name = load_best().get(disease, "XGBoost")
 st.sidebar.markdown("---")
-st.sidebar.caption("Logged in as")
-st.sidebar.text(st.session_state["user"])
-st.sidebar.button("Log out", on_click=logout, key="logout")
-st.sidebar.markdown("---")
-st.sidebar.caption("Academic Project | Experimental Predictions")
+st.sidebar.caption("Academic project. Predictions are experimental and are not a medical diagnosis.")
 
 cfg = DISEASES[disease]
 bundle, explainer = load_bundle(disease, model_name)
@@ -494,7 +346,8 @@ if bundle is None:
     st.error("No trained model found. Run `python -m src.train` first, then reload this page.")
     st.stop()
 
-st.markdown(f'<div class="hero"><h1>{html.escape(heading_case(cfg["title"]))} Risk Prediction</h1></div>',
+st.markdown(f'<div class="hero"><h1>{html.escape(heading_case(cfg["title"]))} Risk Prediction</h1>'
+            f'{svg_image(ILLUSTRATION, "Health report, stethoscope and medical cross")}</div>',
             unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- predict
